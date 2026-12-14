@@ -21,7 +21,7 @@ Features:
 
 __author__ = "Amilton Camargo Junior (Comandante)"
 __url__ = "https://comandanteamilton.com.br/"
-__version__ = "1.3.12"
+__version__ = "1.3.13"
 
 import argparse
 import ast
@@ -59,10 +59,11 @@ if sys.platform == "win32":
 
 PATCH_MARKER = "/* __ANTIGRAVITY_WINDOW_PERSISTENCE_PATCH_V1__ */"
 PAUSE_PATCH_MARKER = "/* __ANTIGRAVITY_PAUSE_BUTTON_PATCH_V1__ */"
+PAUSE_LISTENER_VERSION_MARKER = "/* __ANTIGRAVITY_PAUSE_LISTENER_V2__ */"
 
 PAUSE_RENDERER_JS = r"""(() => {
     if (window.__agyPausePlayControllerInstalled) return;
-    window.__agyPausePlayControllerInstalled = true;
+    try {
 
     const STYLE_ID = "agy-pause-play-styles";
     if (!document.getElementById(STYLE_ID)) {
@@ -406,74 +407,76 @@ PAUSE_RENDERER_JS = r"""(() => {
 
     function wrapSingleSubmitCtx(submitCtx, cascadeKey) {
         if (!submitCtx || typeof submitCtx !== "object") return;
-        if (cascadeKey) {
-            submitCtx.__agyCurrentCascadeKey = cascadeKey;
-        }
-        if (submitCtx.__agyPauseWrapped) return;
+        try {
+            if (cascadeKey) {
+                submitCtx.__agyCurrentCascadeKey = cascadeKey;
+            }
+            if (submitCtx.__agyPauseWrapped) return;
 
-        const origAppend = submitCtx.appendOptimisticUserMessage;
-        const origSend = submitCtx.sendMessage;
-        const origCancelQuestion = submitCtx.cancelActiveQuestionBeforeSend;
-        const origBeginInteraction = submitCtx.beginPromptInteraction;
-        submitCtx.__agyOrigAppendOptimistic = origAppend;
-        submitCtx.__agyOrigSendMessage = origSend;
-        submitCtx.__agyPauseWrapped = true;
+            const origAppend = submitCtx.appendOptimisticUserMessage;
+            const origSend = submitCtx.sendMessage;
+            const origCancelQuestion = submitCtx.cancelActiveQuestionBeforeSend;
+            const origBeginInteraction = submitCtx.beginPromptInteraction;
+            submitCtx.__agyOrigAppendOptimistic = origAppend;
+            submitCtx.__agyOrigSendMessage = origSend;
+            submitCtx.__agyPauseWrapped = true;
 
-        if (typeof origCancelQuestion === "function") {
-            submitCtx.cancelActiveQuestionBeforeSend = function (...args) {
-                const cKey = submitCtx.__agyCurrentCascadeKey || "__default_pane__";
-                const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                if (entry && (entry.status === "paused" || entry.status === "pausing")) {
-                    return Promise.resolve();
-                }
-                return origCancelQuestion.apply(this, args);
-            };
-        }
+            if (typeof origCancelQuestion === "function") {
+                submitCtx.cancelActiveQuestionBeforeSend = function (...args) {
+                    const cKey = submitCtx.__agyCurrentCascadeKey || "__default_pane__";
+                    const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                    if (entry && (entry.status === "paused" || entry.status === "pausing")) {
+                        return Promise.resolve();
+                    }
+                    return origCancelQuestion.apply(this, args);
+                };
+            }
 
-        if (typeof origBeginInteraction === "function") {
-            submitCtx.beginPromptInteraction = function (params, ...rest) {
-                const cKey = params?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
-                const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                if (entry && (entry.status === "paused" || entry.status === "pausing")) {
-                    return {
-                        cancelled: () => {},
-                        dispatched: () => {},
-                        errored: () => {},
-                    };
-                }
-                return origBeginInteraction.call(this, params, ...rest);
-            };
-        }
+            if (typeof origBeginInteraction === "function") {
+                submitCtx.beginPromptInteraction = function (params, ...rest) {
+                    const cKey = params?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
+                    const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                    if (entry && (entry.status === "paused" || entry.status === "pausing")) {
+                        return {
+                            cancelled: () => {},
+                            dispatched: () => {},
+                            errored: () => {},
+                        };
+                    }
+                    return origBeginInteraction.call(this, params, ...rest);
+                };
+            }
 
-        if (typeof origAppend === "function") {
-            submitCtx.appendOptimisticUserMessage = function (params, options) {
-                const cKey = params?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
-                const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(params)) {
-                    enqueueHeldMessage(entry, params);
-                    scheduleSync();
-                    return {
-                        dispose: () => {},
-                        markAsFailed: () => {},
-                        hold: () => ({ dispose: () => {} }),
-                    };
-                }
-                return origAppend.call(this, params, options);
-            };
-        }
+            if (typeof origAppend === "function") {
+                submitCtx.appendOptimisticUserMessage = function (params, options) {
+                    const cKey = params?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
+                    const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                    if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(params)) {
+                        enqueueHeldMessage(entry, params);
+                        scheduleSync();
+                        return {
+                            dispose: () => {},
+                            markAsFailed: () => {},
+                            hold: () => ({ dispose: () => {} }),
+                        };
+                    }
+                    return origAppend.call(this, params, options);
+                };
+            }
 
-        if (typeof origSend === "function") {
-            submitCtx.sendMessage = function (req, ...rest) {
-                const cKey = req?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
-                const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(req)) {
-                    enqueueHeldMessage(entry, req);
-                    scheduleSync();
-                    return Promise.resolve({});
-                }
-                return origSend.call(this, req, ...rest);
-            };
-        }
+            if (typeof origSend === "function") {
+                submitCtx.sendMessage = function (req, ...rest) {
+                    const cKey = req?.cascadeId || submitCtx.__agyCurrentCascadeKey || "__default_pane__";
+                    const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                    if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(req)) {
+                        enqueueHeldMessage(entry, req);
+                        scheduleSync();
+                        return Promise.resolve({});
+                    }
+                    return origSend.call(this, req, ...rest);
+                };
+            }
+        } catch {}
     }
 
     function wrapSubmitContext(info) {
@@ -490,79 +493,85 @@ PAUSE_RENDERER_JS = r"""(() => {
 
         // Wrap singleton OptimisticTrajectoryProvider context (FB()) so every re-render of U_(a) gets the wrapped appendOptimisticUserMessage
         if (optProvider && typeof optProvider === "object") {
-            if (cascadeKey) {
-                optProvider.__agyCurrentCascadeKey = cascadeKey;
-            }
-            if (!optProvider.__agyPauseWrapped) {
-                const origOptAppend = optProvider.appendOptimisticUserMessage;
-                if (typeof origOptAppend === "function") {
-                    optProvider.__agyOrigAppendOptimistic = origOptAppend;
-                    optProvider.__agyPauseWrapped = true;
-                    optProvider.appendOptimisticUserMessage = function (params, options) {
-                        const cKey = params?.cascadeId || optProvider.__agyCurrentCascadeKey || "__default_pane__";
-                        const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                        if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(params)) {
-                            enqueueHeldMessage(entry, params);
-                            scheduleSync();
-                            return {
-                                dispose: () => {},
-                                markAsFailed: () => {},
-                                hold: () => ({ dispose: () => {} }),
-                            };
-                        }
-                        return origOptAppend.call(this, params, options);
-                    };
+            try {
+                if (cascadeKey) {
+                    optProvider.__agyCurrentCascadeKey = cascadeKey;
                 }
-            }
+                if (!optProvider.__agyPauseWrapped) {
+                    const origOptAppend = optProvider.appendOptimisticUserMessage;
+                    if (typeof origOptAppend === "function") {
+                        optProvider.__agyOrigAppendOptimistic = origOptAppend;
+                        optProvider.__agyPauseWrapped = true;
+                        optProvider.appendOptimisticUserMessage = function (params, options) {
+                            const cKey = params?.cascadeId || optProvider.__agyCurrentCascadeKey || "__default_pane__";
+                            const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                            if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(params)) {
+                                enqueueHeldMessage(entry, params);
+                                scheduleSync();
+                                return {
+                                    dispose: () => {},
+                                    markAsFailed: () => {},
+                                    hold: () => ({ dispose: () => {} }),
+                                };
+                            }
+                            return origOptAppend.call(this, params, options);
+                        };
+                    }
+                }
+            } catch {}
         }
 
         // Wrap singleton PromptInteractionTracker context (DXb())
         if (interactionTracker && typeof interactionTracker === "object") {
-            if (cascadeKey) {
-                interactionTracker.__agyCurrentCascadeKey = cascadeKey;
-            }
-            if (!interactionTracker.__agyPauseWrapped) {
-                const origBegin = interactionTracker.begin;
-                if (typeof origBegin === "function") {
-                    interactionTracker.__agyOrigBegin = origBegin;
-                    interactionTracker.__agyPauseWrapped = true;
-                    interactionTracker.begin = function (params, ...rest) {
-                        const cKey = params?.cascadeId || interactionTracker.__agyCurrentCascadeKey || "__default_pane__";
-                        const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                        if (entry && (entry.status === "paused" || entry.status === "pausing")) {
-                            return {
-                                cancelled: () => {},
-                                dispatched: () => {},
-                                errored: () => {},
-                            };
-                        }
-                        return origBegin.call(this, params, ...rest);
-                    };
+            try {
+                if (cascadeKey) {
+                    interactionTracker.__agyCurrentCascadeKey = cascadeKey;
                 }
-            }
+                if (!interactionTracker.__agyPauseWrapped) {
+                    const origBegin = interactionTracker.begin;
+                    if (typeof origBegin === "function") {
+                        interactionTracker.__agyOrigBegin = origBegin;
+                        interactionTracker.__agyPauseWrapped = true;
+                        interactionTracker.begin = function (params, ...rest) {
+                            const cKey = params?.cascadeId || interactionTracker.__agyCurrentCascadeKey || "__default_pane__";
+                            const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                            if (entry && (entry.status === "paused" || entry.status === "pausing")) {
+                                return {
+                                    cancelled: () => {},
+                                    dispatched: () => {},
+                                    errored: () => {},
+                                };
+                            }
+                            return origBegin.call(this, params, ...rest);
+                        };
+                    }
+                }
+            } catch {}
         }
 
         if (lsClient && typeof lsClient === "object") {
-            if (cascadeKey) {
-                lsClient.__agyCurrentCascadeKey = cascadeKey;
-            }
-            if (!lsClient.__agyPauseWrapped) {
-                const origLsSend = lsClient.sendUserCascadeMessage;
-                if (typeof origLsSend === "function") {
-                    lsClient.__agyOrigSendUserCascadeMessage = origLsSend;
-                    lsClient.__agyPauseWrapped = true;
-                    lsClient.sendUserCascadeMessage = function (req, ...rest) {
-                        const cKey = req?.cascadeId || lsClient.__agyCurrentCascadeKey || "__default_pane__";
-                        const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
-                        if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(req)) {
-                            enqueueHeldMessage(entry, req);
-                            scheduleSync();
-                            return Promise.resolve({});
-                        }
-                        return origLsSend.call(this, req, ...rest);
-                    };
+            try {
+                if (cascadeKey) {
+                    lsClient.__agyCurrentCascadeKey = cascadeKey;
                 }
-            }
+                if (!lsClient.__agyPauseWrapped) {
+                    const origLsSend = lsClient.sendUserCascadeMessage;
+                    if (typeof origLsSend === "function") {
+                        lsClient.__agyOrigSendUserCascadeMessage = origLsSend;
+                        lsClient.__agyPauseWrapped = true;
+                        lsClient.sendUserCascadeMessage = function (req, ...rest) {
+                            const cKey = req?.cascadeId || lsClient.__agyCurrentCascadeKey || "__default_pane__";
+                            const entry = pausedMap.get(cKey) || pausedMap.get("__default_pane__");
+                            if (entry && (entry.status === "paused" || entry.status === "pausing") && !isInternalResumePayload(req)) {
+                                enqueueHeldMessage(entry, req);
+                                scheduleSync();
+                                return Promise.resolve({});
+                            }
+                            return origLsSend.call(this, req, ...rest);
+                        };
+                    }
+                }
+            } catch {}
         }
     }
 
@@ -692,41 +701,42 @@ PAUSE_RENDERER_JS = r"""(() => {
 
         let curr = startFiber;
         let depth = 0;
-        while (curr && depth < 300) {
-            const mp = curr.memoizedProps;
-            if (mp && typeof mp === "object") {
-                if (
-                    !footerProps &&
-                    typeof mp.cancelInvocation === "function" &&
-                    typeof mp.isRunning === "boolean" &&
-                    "isConvoInputEmpty" in mp
-                ) {
-                    footerProps = mp;
+        while (curr && depth < 500) {
+            try {
+                const mp = curr.memoizedProps;
+                if (mp && typeof mp === "object") {
+                    if (
+                        !footerProps &&
+                        typeof mp.cancelInvocation === "function" &&
+                        (typeof mp.isRunning === "boolean" || "isConvoInputEmpty" in mp)
+                    ) {
+                        footerProps = mp;
+                    }
+                    if (
+                        !inputBoxProps &&
+                        typeof mp.handleSubmit === "function" &&
+                        typeof mp.cancelInvocation === "function" &&
+                        "cascadeId" in mp
+                    ) {
+                        inputBoxFiber = curr;
+                        inputBoxProps = mp;
+                    }
+                    if ("value" in mp) {
+                        examineContextValue(mp.value);
+                    }
                 }
-                if (
-                    !inputBoxProps &&
-                    typeof mp.handleSubmit === "function" &&
-                    typeof mp.cancelInvocation === "function" &&
-                    "cascadeId" in mp
-                ) {
-                    inputBoxFiber = curr;
-                    inputBoxProps = mp;
-                }
-                if ("value" in mp) {
-                    examineContextValue(mp.value);
-                }
-            }
-            examineFiberHooks(curr);
-            if (curr.alternate) examineFiberHooks(curr.alternate);
+                examineFiberHooks(curr);
+                if (curr.alternate) examineFiberHooks(curr.alternate);
 
-            let ctxDep = curr.dependencies?.firstContext;
-            let cGuard = 0;
-            while (ctxDep && cGuard < 50) {
-                examineContextValue(ctxDep.memoizedValue);
-                examineContextValue(ctxDep.context?._currentValue);
-                ctxDep = ctxDep.next;
-                cGuard++;
-            }
+                let ctxDep = curr.dependencies?.firstContext;
+                let cGuard = 0;
+                while (ctxDep && cGuard < 50) {
+                    examineContextValue(ctxDep.memoizedValue);
+                    examineContextValue(ctxDep.context?._currentValue);
+                    ctxDep = ctxDep.next;
+                    cGuard++;
+                }
+            } catch {}
             curr = curr.return;
             depth++;
         }
@@ -768,10 +778,15 @@ PAUSE_RENDERER_JS = r"""(() => {
             }
         } catch {}
 
+        const domHasCancelBtn = Boolean(
+            footerEl.querySelector?.('[data-testid="input-cancel-button"], [data-testid="cancel-invocation-button"]')
+        );
+        const rawIsRunning = inputBoxProps?.isRunning ?? footerProps?.isRunning;
+
         const infoObj = {
             rawCascadeId,
             cascadeKey,
-            isRunning: Boolean(inputBoxProps?.isRunning ?? footerProps?.isRunning),
+            isRunning: Boolean(rawIsRunning || domHasCancelBtn),
             trueIsRunning,
             isConvoLoading: Boolean(inputBoxProps?.isConvoLoading ?? footerProps?.isConvoLoading),
             isInputEmpty: Boolean(footerProps?.isConvoInputEmpty ?? true),
@@ -1285,11 +1300,28 @@ PAUSE_RENDERER_JS = r"""(() => {
     }
 
     function ensureSlot(footerEl) {
-        const rightContainer = footerEl.lastElementChild;
+        let rightContainer = null;
+        if (footerEl.children) {
+            const actionSelector = '[data-testid="send-button"], [data-testid="input-cancel-button"], [data-testid="cancel-invocation-button"], [data-testid="send-button-loading"], [data-testid="send-button-pending"], .agy-send-button, .agy-stop-button';
+            for (let i = footerEl.children.length - 1; i >= 0; i--) {
+                const ch = footerEl.children[i];
+                if (ch && typeof ch.querySelector === "function" && ch.querySelector(actionSelector)) {
+                    rightContainer = ch;
+                    break;
+                }
+            }
+        }
+        if (!rightContainer) {
+            rightContainer = footerEl.lastElementChild;
+        }
         if (!rightContainer) return null;
 
         let slot = rightContainer.querySelector(":scope > .agy-pause-play-slot");
         if (!slot) {
+            const straySlot = footerEl.querySelector?.(".agy-pause-play-slot");
+            if (straySlot) {
+                straySlot.remove();
+            }
             slot = document.createElement("div");
             slot.className = "agy-pause-play-slot";
             slot.setAttribute("data-hidden", "true");
@@ -1680,9 +1712,17 @@ PAUSE_RENDERER_JS = r"""(() => {
     function syncAllFooters() {
         const footers = document.querySelectorAll(".agy-composer-footer");
         for (let i = 0; i < footers.length; i++) {
-            syncFooter(footers[i]);
+            try {
+                syncFooter(footers[i]);
+            } catch (err) {
+                console.error("[AntigravityPause] Error syncing composer footer:", err);
+            }
         }
-        syncSessionDOM();
+        try {
+            syncSessionDOM();
+        } catch (err) {
+            console.error("[AntigravityPause] Error syncing session DOM:", err);
+        }
     }
 
     let rafPending = false;
@@ -1705,6 +1745,10 @@ PAUSE_RENDERER_JS = r"""(() => {
 
     setInterval(syncAllFooters, 250);
     syncAllFooters();
+    window.__agyPausePlayControllerInstalled = true;
+    } catch (err) {
+        console.error("[AntigravityPause] Initialization failed:", err);
+    }
 })();"""
 
 
@@ -2701,7 +2745,7 @@ def generate_patched_utils_js(original_code: str) -> str:
 
 def is_pause_patch_up_to_date(code: str) -> bool:
     """Checks whether the currently injected Pause/Play renderer script matches the latest version."""
-    if PAUSE_PATCH_MARKER not in code:
+    if PAUSE_PATCH_MARKER not in code or PAUSE_LISTENER_VERSION_MARKER not in code:
         return False
     expected_decl = f"const _ANTIGRAVITY_PAUSE_PLAY_SCRIPT = {json.dumps(PAUSE_RENDERER_JS)};"
     return expected_decl in code
@@ -2711,9 +2755,28 @@ def generate_pause_patched_utils_js(original_code: str) -> str:
     """Injects or updates the Pause/Play prompt execution button in dist/utils.js via webContents."""
     encoded_script = json.dumps(PAUSE_RENDERER_JS)
     expected_decl = f"const _ANTIGRAVITY_PAUSE_PLAY_SCRIPT = {encoded_script};"
+    pause_prelude = f"\n{PAUSE_PATCH_MARKER}\n{expected_decl}\n"
+
+    pause_listeners = f"""    {PAUSE_PATCH_MARKER}
+    {PAUSE_LISTENER_VERSION_MARKER}
+    const _agyPauseWc = (typeof getHubWebContents === "function" ? getHubWebContents(win) : null) || win.webContents;
+    const _injectAntigravityPausePlay = () => {{
+        if ((typeof win.isDestroyed === "function" && win.isDestroyed()) || !_agyPauseWc || (typeof _agyPauseWc.isDestroyed === "function" && _agyPauseWc.isDestroyed())) return;
+        _agyPauseWc.executeJavaScript(_ANTIGRAVITY_PAUSE_PLAY_SCRIPT).catch((err) => {{
+            console.error("[AntigravityPause] Failed to inject controller:", err);
+        }});
+    }};
+    if (_agyPauseWc && !(typeof _agyPauseWc.isDestroyed === "function" && _agyPauseWc.isDestroyed())) {{
+        _agyPauseWc.on("dom-ready", _injectAntigravityPausePlay);
+        _agyPauseWc.on("did-finish-load", _injectAntigravityPausePlay);
+        _agyPauseWc.on("did-stop-loading", _injectAntigravityPausePlay);
+        if (typeof _agyPauseWc.getURL === "function" && _agyPauseWc.getURL() && !(typeof _agyPauseWc.isLoadingMainFrame === "function" && _agyPauseWc.isLoadingMainFrame())) {{
+            _injectAntigravityPausePlay();
+        }}
+    }}"""
 
     if PAUSE_PATCH_MARKER in original_code:
-        if expected_decl in original_code:
+        if expected_decl in original_code and PAUSE_LISTENER_VERSION_MARKER in original_code:
             return original_code
         updated = re.sub(
             r"const\s+_ANTIGRAVITY_PAUSE_PLAY_SCRIPT\s*=\s*[^\r\n]+",
@@ -2721,21 +2784,16 @@ def generate_pause_patched_utils_js(original_code: str) -> str:
             original_code,
             count=1,
         )
-        if expected_decl in updated:
+        updated_listeners, listener_count = re.subn(
+            r"[ \t]*/\*\s*__ANTIGRAVITY_PAUSE_BUTTON_PATCH_V1__\s*\*/\s*\r?\n(?!\s*const\s+_ANTIGRAVITY_PAUSE_PLAY_SCRIPT)[\s\S]{1,1200}?(?=\s*void\s+(?:win\.loadURL|loadHubWindowUrl)\s*\()",
+            lambda _: pause_listeners + "\n\n    ",
+            updated,
+            count=1,
+        )
+        if expected_decl in updated_listeners and listener_count == 1:
+            return updated_listeners
+        if expected_decl in updated and PAUSE_LISTENER_VERSION_MARKER in updated:
             return updated
-
-    pause_prelude = f"\n{PAUSE_PATCH_MARKER}\n{expected_decl}\n"
-
-    pause_listeners = f"""    {PAUSE_PATCH_MARKER}
-    const _agyPauseWc = (typeof getHubWebContents === "function" ? getHubWebContents(win) : null) || win.webContents;
-    const _injectAntigravityPausePlay = () => {{
-        if (win.isDestroyed() || !_agyPauseWc || (typeof _agyPauseWc.isDestroyed === "function" && _agyPauseWc.isDestroyed())) return;
-        _agyPauseWc.executeJavaScript(_ANTIGRAVITY_PAUSE_PLAY_SCRIPT).catch(() => {{}});
-    }};
-    if (_agyPauseWc && !(typeof _agyPauseWc.isDestroyed === "function" && _agyPauseWc.isDestroyed())) {{
-        _agyPauseWc.on("dom-ready", _injectAntigravityPausePlay);
-        _agyPauseWc.on("did-finish-load", _injectAntigravityPausePlay);
-    }}"""
 
     load_url_patterns = (
         r"void\s+win\.loadURL\s*\(\s*url[^;\r\n]*\)\s*;",
