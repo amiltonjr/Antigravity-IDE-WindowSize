@@ -21,7 +21,7 @@ Features:
 
 __author__ = "Amilton Camargo Junior (Comandante)"
 __url__ = "https://comandanteamilton.com.br/"
-__version__ = "1.3.13"
+__version__ = "1.3.14"
 
 import argparse
 import ast
@@ -264,7 +264,7 @@ PAUSE_RENDERER_JS = r"""(() => {
             div[role="article"][aria-label="User message"][data-agy-hidden-resume="true"],
             [data-testid="user-message"][data-agy-hidden-resume="true"],
             [data-testid="pending-user-messages"] > div[data-agy-hidden-resume="true"],
-            div[data-agy-hidden-turn-footer="true"],
+            [data-agy-hidden-turn-footer="true"],
             div[data-agy-hidden-native-queue="true"] {
                 display: none !important;
                 min-height: 0 !important;
@@ -285,8 +285,21 @@ PAUSE_RENDERER_JS = r"""(() => {
     const RESUME_PROMPT_PT_LEGACY = "Continue a execução do prompt anterior exatamente de onde parou, sem perder nada do contexto.";
     const RESUME_TAG = "antigravity_pause_resume";
     const CANCELLED_TEXT_ORIG = "User cancelled agent execution.";
+    const CANCELLED_TEXT_PT_LEGACY = "O usuário cancelou a execução do agente.";
+    const CANCELLED_I18N_KEY = "8896626563960943795";
+    const YOU_SAID_I18N_KEYS = ["7924919236044075370", "8058519013382404694", "2141111549081132255"];
     const PAUSED_TEXT_REPLACEMENT = "The process has been paused.";
     const STORAGE_KEY = "agy_paused_sessions_v2";
+
+    function getI18nMessage(id, fallback = "") {
+        try {
+            const msg = globalThis.chrome?.i18n?.getMessage?.(id);
+            if (typeof msg === "string" && msg.trim()) {
+                return msg.trim();
+            }
+        } catch {}
+        return fallback;
+    }
 
     // Map<cascadeId, { status: "pausing" | "paused" | "resuming" | "cancelled", heldQueue: Array, capturedContext: Object | null, pausedAt: number, sawIdleAfterPause: boolean }>
     const pausedMap = new Map();
@@ -1553,7 +1566,13 @@ PAUSE_RENDERER_JS = r"""(() => {
                 rawText = rawText.slice(headingText.length).trim();
             }
         }
-        rawText = rawText.replace(/^You said\s*/i, "");
+        rawText = rawText.replace(/^(?:You said|Você disse)\s*/i, "");
+        for (const key of YOU_SAID_I18N_KEYS) {
+            const loc = getI18nMessage(key, "");
+            if (loc && rawText.startsWith(loc)) {
+                rawText = rawText.slice(loc.length).trim();
+            }
+        }
         if (
             rawText.startsWith(RESUME_PROMPT_EN) ||
             rawText.startsWith(RESUME_PROMPT_PT_LEGACY)
@@ -1611,17 +1630,24 @@ PAUSE_RENDERER_JS = r"""(() => {
         const isCurrentlyPaused = Boolean(activeEntry && (activeEntry.status === "paused" || activeEntry.status === "pausing"));
 
         // 1. Toggle notice text based on whether the active session is currently paused
+        const localizedCancelText = getI18nMessage(CANCELLED_I18N_KEY, CANCELLED_TEXT_ORIG);
         const cancelNotices = document.querySelectorAll("div.text-secondary-foreground, [aria-live]");
         for (let i = 0; i < cancelNotices.length; i++) {
             const el = cancelNotices[i];
             if (el.childNodes.length === 1 && el.firstChild && el.firstChild.nodeType === 3) {
+                const curVal = el.firstChild.nodeValue;
                 if (isCurrentlyPaused) {
-                    if (el.firstChild.nodeValue === CANCELLED_TEXT_ORIG) {
+                    if (
+                        curVal === CANCELLED_TEXT_ORIG ||
+                        curVal === CANCELLED_TEXT_PT_LEGACY ||
+                        curVal === localizedCancelText
+                    ) {
+                        el.__agyOrigCancelText = curVal;
                         el.firstChild.nodeValue = PAUSED_TEXT_REPLACEMENT;
                     }
                 } else {
-                    if (el.firstChild.nodeValue === PAUSED_TEXT_REPLACEMENT) {
-                        el.firstChild.nodeValue = CANCELLED_TEXT_ORIG;
+                    if (curVal === PAUSED_TEXT_REPLACEMENT) {
+                        el.firstChild.nodeValue = el.__agyOrigCancelText || localizedCancelText || CANCELLED_TEXT_ORIG;
                     }
                 }
             }
@@ -1680,14 +1706,15 @@ PAUSE_RENDERER_JS = r"""(() => {
             }
         }
 
-        // Hide intermediate turn feedback footer (div.pt-3) on turns that continue into a resumed turn
-        const prevHiddenFooters = document.querySelectorAll('div[data-agy-hidden-turn-footer="true"]');
+        // Hide intermediate turn feedback footer (div.pt-3 in legacy, fieldset/[data-testid="cascade-system-message-toolbar"] in v2.42+)
+        const prevHiddenFooters = document.querySelectorAll('[data-agy-hidden-turn-footer="true"]');
         for (let i = 0; i < prevHiddenFooters.length; i++) {
-            const footerDiv = prevHiddenFooters[i];
-            const turnOuter = footerDiv.parentElement?.parentElement;
+            const footerNode = prevHiddenFooters[i];
+            const turnInner = typeof footerNode.closest === "function" ? footerNode.closest('[data-turn-content]') : null;
+            const turnOuter = turnInner ? turnInner.parentElement : footerNode.parentElement?.parentElement;
             const nextTurnOuter = turnOuter ? turnOuter.nextElementSibling : null;
             if (!nextTurnOuter || !resumeTurnOuters.has(nextTurnOuter)) {
-                footerDiv.removeAttribute("data-agy-hidden-turn-footer");
+                footerNode.removeAttribute("data-agy-hidden-turn-footer");
             }
         }
         for (const resumeOuter of resumeTurnOuters) {
@@ -1698,10 +1725,21 @@ PAUSE_RENDERER_JS = r"""(() => {
                     const children = prevInner.children;
                     for (let j = 0; j < children.length; j++) {
                         const ch = children[j];
-                        if (ch.tagName === "DIV" && ch.classList.contains("pt-3")) {
+                        if (
+                            (ch.tagName === "DIV" && ch.classList.contains("pt-3")) ||
+                            (ch.tagName === "FIELDSET" && ch.querySelector?.('[data-testid="cascade-system-message-toolbar"]')) ||
+                            ch.getAttribute?.("data-testid") === "cascade-system-message-toolbar"
+                        ) {
                             if (ch.getAttribute("data-agy-hidden-turn-footer") !== "true") {
                                 ch.setAttribute("data-agy-hidden-turn-footer", "true");
                             }
+                        }
+                    }
+                    const toolbar = prevInner.querySelector?.('[data-testid="cascade-system-message-toolbar"]');
+                    if (toolbar && !toolbar.closest?.('[data-agy-hidden-turn-footer="true"]')) {
+                        const target = toolbar.closest("fieldset") || toolbar;
+                        if (prevInner.contains(target) && target.getAttribute("data-agy-hidden-turn-footer") !== "true") {
+                            target.setAttribute("data-agy-hidden-turn-footer", "true");
                         }
                     }
                 }
